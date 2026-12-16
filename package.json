@@ -1,0 +1,27 @@
+{
+  "name": "bluejag-scout",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "src/index.ts",
+  "scripts": {
+    "scout": "tsx src/index.ts",
+    "run": "tsx src/index.ts run",
+    "add": "tsx src/index.ts add",
+    "stats": "tsx src/index.ts stats"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "description": "",
+  "dependencies": {
+    "@types/node": "^26.6.12",
+    "discord.js": "^14.28.1",
+    "dotenv": "^18.0.10",
+    "playwright": "^1.66.0",
+    "sql.js": "^1.17.0",
+    "typescript": "^7.0.2"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.16"
+  }
+}
