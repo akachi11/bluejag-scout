@@ -81,9 +81,12 @@ export async function runScout() {
       const commenters = await scraper.getPostCommenters(postUrl, 20);
       console.log(`  ${commenters.length} commenters found`);
 
+      const ownUsername = process.env.INSTAGRAM_USERNAME?.toLowerCase();
+
       for (const commenter of commenters) {
         if (fansSurfacedThisRun >= FANS_PER_RUN) break;
         if (commenter === influencerScanned) continue;
+        if (commenter.toLowerCase() === ownUsername) continue;
         if (processedCommenters.has(commenter)) continue;
         processedCommenters.add(commenter);
 
