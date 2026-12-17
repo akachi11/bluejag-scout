@@ -44,25 +44,9 @@ export async function runScout() {
       return;
     }
 
+    const randomInfluencer = influencers[Math.floor(Math.random() * influencers.length)];
+    influencerScanned = randomInfluencer.username;
     const db = getDb();
-    const stmt = db.prepare(`
-      SELECT i.username, MAX(s.run_at) as last_run
-      FROM influencers i
-      LEFT JOIN scan_log s ON s.influencer = i.username
-      WHERE i.active = 1
-      GROUP BY i.username
-      ORDER BY last_run ASC NULLS FIRST
-      LIMIT 1
-    `);
-    let leastScanned: any = null;
-    if (stmt.step()) leastScanned = stmt.getAsObject();
-    stmt.free();
-    if (!leastScanned) {
-      console.log("No influencers found.");
-      return;
-    }
-
-    influencerScanned = leastScanned.username;
     console.log(`Scanning influencer: @${influencerScanned}`);
 
     // get influencer's posts
