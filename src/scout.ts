@@ -45,7 +45,7 @@ export async function runScout() {
     }
 
     const randomInfluencer = influencers[Math.floor(Math.random() * influencers.length)];
-    influencerScanned = randomInfluencer.username;
+    influencerScanned = randomInfluencer;
     const db = getDb();
     console.log(`Scanning influencer: @${influencerScanned}`);
 
