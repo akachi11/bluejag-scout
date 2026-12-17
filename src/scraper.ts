@@ -42,7 +42,7 @@ export class InstagramScraper {
   async login(username: string, password: string) {
     if (!this.page) throw new Error("Call init() first");
 
-    await this.page.goto("https://www.instagram.com/", { waitUntil: "load", timeout: 30000 });
+    await this.page.goto("https://www.instagram.com/", { waitUntil: "domcontentloaded", timeout: 60000 });
     await randomDelay(3000, 5000);
 
     // wait for page to actually render (Instagram's React app)
@@ -76,7 +76,7 @@ export class InstagramScraper {
   async getInfluencerGymPosts(username: string, maxPosts = 12): Promise<string[]> {
     if (!this.page) throw new Error("Not initialized");
 
-    await this.page.goto(`https://www.instagram.com/${username}/`, { waitUntil: "load", timeout: 30000 });
+    await this.page.goto(`https://www.instagram.com/${username}/`, { waitUntil: "domcontentloaded", timeout: 60000 });
     await randomDelay(3000, 5000);
 
     // wait for posts to render
@@ -216,7 +216,7 @@ export class InstagramScraper {
   }>> {
     if (!this.page) throw new Error("Not initialized");
 
-    await this.page.goto(`https://www.instagram.com/${username}/`, { waitUntil: "load", timeout: 30000 });
+    await this.page.goto(`https://www.instagram.com/${username}/`, { waitUntil: "domcontentloaded", timeout: 60000 });
     await randomDelay(3000, 5000);
 
     // wait for posts, but don't crash if none appear
@@ -245,7 +245,7 @@ export class InstagramScraper {
         const postId = href.split("/p/")[1]?.replace(/\//g, "") ?? "";
         const url = `https://www.instagram.com${href}`;
 
-        await this.page.goto(url, { waitUntil: "load", timeout: 20000 });
+        await this.page.goto(url, { waitUntil: "domcontentloaded", timeout: 60000 });
         await randomDelay(2000, 4000);
 
         let caption = "";
@@ -290,7 +290,7 @@ export async function manualLogin() {
   });
 
   const page = await context.newPage();
-  await page.goto("https://www.instagram.com/accounts/login/", { waitUntil: "load" });
+  await page.goto("https://www.instagram.com/accounts/login/", { waitUntil: "domcontentloaded", timeout: 60000 });
 
   // wait for user to press Enter
   await new Promise<void>((resolve) => {
