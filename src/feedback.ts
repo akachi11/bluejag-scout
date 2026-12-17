@@ -5,6 +5,7 @@ import {
   updateQualityScore,
   skipFan,
   addFilterRule,
+  saveDb,
 } from "./database.js";
 
 /**
@@ -75,6 +76,7 @@ function boostSimilarFans(fan: any) {
      WHERE username != ? AND follower_count BETWEEN ? AND ? AND discovered_via = ? AND skipped = 0`,
     [fan.username, followerMin, followerMax, fan.discovered_via]
   );
+  saveDb();
 }
 
 function penalizeSimilar(username: string, reason: string) {
@@ -88,6 +90,7 @@ function penalizeSimilar(username: string, reason: string) {
        WHERE discovered_via = ? AND username != ? AND times_surfaced = 0`,
       [fan.discovered_via, username]
     );
+    saveDb();
   }
 }
 

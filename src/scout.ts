@@ -8,7 +8,6 @@ import {
   markPostSurfaced,
   logScan,
   getStats,
-  saveDb,
 } from "./database.js";
 import { isGymRelated, isBrandAccount, calculateQualityScore, categorizePost } from "./filter.js";
 import { sendFanToDiscord, sendRunSummary, sendError } from "./discord.js";
@@ -53,6 +52,10 @@ export async function runScout() {
     const postUrls = await scraper.getInfluencerGymPosts(influencerScanned, 9);
     console.log(`Found ${postUrls.length} posts from @${influencerScanned}\n`);
 
+    // build a set of usernames to always skip: own account + all monitored influencers
+    const ownUsername = process.env.INSTAGRAM_USERNAME?.toLowerCase();
+    const influencerSet = new Set(influencers.map((u) => u.toLowerCase()));
+
     // process post by post, commenter by commenter
     const processedCommenters = new Set<string>();
 
@@ -65,12 +68,11 @@ export async function runScout() {
       const commenters = await scraper.getPostCommenters(postUrl, 20);
       console.log(`  ${commenters.length} commenters found`);
 
-      const ownUsername = process.env.INSTAGRAM_USERNAME?.toLowerCase();
-
       for (const commenter of commenters) {
         if (fansSurfacedThisRun >= FANS_PER_RUN) break;
-        if (commenter === influencerScanned) continue;
-        if (commenter.toLowerCase() === ownUsername) continue;
+        const commenterLower = commenter.toLowerCase();
+        if (commenterLower === ownUsername) continue;
+        if (influencerSet.has(commenterLower)) continue;
         if (processedCommenters.has(commenter)) continue;
         processedCommenters.add(commenter);
 

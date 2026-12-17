@@ -110,7 +110,7 @@ export class InstagramScraper {
   async getPostCommenters(postUrl: string, maxComments = 30): Promise<string[]> {
     if (!this.page) throw new Error("Not initialized");
 
-    await this.page.goto(postUrl, { waitUntil: "domcontentloaded" });
+    await this.page.goto(postUrl, { waitUntil: "domcontentloaded", timeout: 60000 });
     await randomDelay(2000, 4000);
 
     // try to load more comments
@@ -169,7 +169,7 @@ export class InstagramScraper {
     if (!this.page) throw new Error("Not initialized");
 
     try {
-      await this.page.goto(`https://www.instagram.com/${username}/`, { waitUntil: "domcontentloaded" });
+      await this.page.goto(`https://www.instagram.com/${username}/`, { waitUntil: "domcontentloaded", timeout: 60000 });
       await randomDelay(2000, 4000);
 
       const pageText = await this.page.textContent("body") ?? "";

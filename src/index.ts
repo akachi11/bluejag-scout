@@ -95,7 +95,7 @@ async function main() {
 
     case "pending": {
       const db = getDb();
-      const pending = db.prepare(`
+      const stmt = db.prepare(`
         SELECT f.username, f.follower_count, f.discovered_via, f.quality_score,
           (SELECT COUNT(*) FROM posts p WHERE p.fan_username = f.username AND p.is_gym_related = 1 AND p.interacted = 0) as gym_posts
         FROM fans f
@@ -103,11 +103,14 @@ async function main() {
           AND EXISTS (SELECT 1 FROM posts p WHERE p.fan_username = f.username AND p.is_gym_related = 1 AND p.interacted = 0)
         ORDER BY f.quality_score DESC
         LIMIT 20
-      `).all() as any[];
+      `);
+      const pending: any[] = [];
+      while (stmt.step()) pending.push(stmt.getAsObject());
+      stmt.free();
 
       console.log(`\n📋 Pending interactions (${pending.length} fans):`);
       for (const f of pending) {
-        console.log(`  @${f.username} — ${f.follower_count} followers, ${f.gym_posts} posts left (via @${f.discovered_via}) [${Math.round(f.quality_score * 100)}%]`);
+        console.log(`  @${f.username} — ${f.follower_count} followers, ${f.gym_posts} posts left (via @${f.discovered_via}) [${Math.round((f.quality_score as number) * 100)}%]`);
       }
       break;
     }
