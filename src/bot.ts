@@ -41,6 +41,8 @@ client.once(Events.ClientReady, async (c) => {
 client.on(Events.InteractionCreate, async (interaction) => {
   try {
     if (interaction.isButton()) {
+      await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
+
       const colonIdx = interaction.customId.indexOf(":");
       if (colonIdx === -1) return;
       const action = interaction.customId.slice(0, colonIdx);
@@ -49,9 +51,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
       switch (action) {
         case "engaged":
           processEngaged(username);
-          await interaction.reply({
+          await interaction.editReply({
             content: `✅ Marked @${username} as engaged. Quality boosted and similar fans promoted.`,
-            flags: [MessageFlags.Ephemeral],
           });
           break;
 
@@ -69,19 +70,17 @@ client.on(Events.InteractionCreate, async (interaction) => {
                 { label: "Other", value: "other", description: "Type a custom reason" },
               )
           );
-          await interaction.reply({
+          await interaction.editReply({
             content: `Why is @${username} not relevant?`,
             components: [reasonRow],
-            flags: [MessageFlags.Ephemeral],
           });
           break;
         }
 
         case "great_find":
           processGreatFind(username);
-          await interaction.reply({
+          await interaction.editReply({
             content: `⭐ @${username} marked as a great find! Learning what makes this account ideal.`,
-            flags: [MessageFlags.Ephemeral],
           });
           break;
       }
