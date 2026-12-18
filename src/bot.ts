@@ -10,6 +10,7 @@ import {
   TextInputBuilder,
   TextInputStyle,
   TextChannel,
+  MessageFlags,
 } from "discord.js";
 import { processEngaged, processNotRelevant, processGreatFind } from "./learning.js";
 import { setBotChannel } from "./discord.js";
@@ -50,7 +51,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
           processEngaged(username);
           await interaction.reply({
             content: `✅ Marked @${username} as engaged. Quality boosted and similar fans promoted.`,
-            ephemeral: true,
+            flags: [MessageFlags.Ephemeral],
           });
           break;
 
@@ -71,7 +72,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
           await interaction.reply({
             content: `Why is @${username} not relevant?`,
             components: [reasonRow],
-            ephemeral: true,
+            flags: [MessageFlags.Ephemeral],
           });
           break;
         }
@@ -80,7 +81,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
           processGreatFind(username);
           await interaction.reply({
             content: `⭐ @${username} marked as a great find! Learning what makes this account ideal.`,
-            ephemeral: true,
+            flags: [MessageFlags.Ephemeral],
           });
           break;
       }
@@ -134,14 +135,15 @@ client.on(Events.InteractionCreate, async (interaction) => {
       processNotRelevant(username, reason);
       await interaction.reply({
         content: `❌ @${username} skipped: "${reason}". Learning to avoid similar accounts.`,
-        ephemeral: true,
+        flags: [MessageFlags.Ephemeral],
       });
     }
   } catch (e: any) {
+    if (e.code === 10062) return; // Unknown interaction — button from a previous session, ignore
     console.error("Interaction error:", e.message);
     try {
       if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
-        await interaction.reply({ content: "Something went wrong processing that.", ephemeral: true });
+        await interaction.reply({ content: "Something went wrong processing that.", flags: [MessageFlags.Ephemeral] });
       }
     } catch {}
   }
