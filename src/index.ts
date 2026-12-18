@@ -20,6 +20,12 @@ async function main() {
       break;
     }
 
+    case "bot": {
+      await startBot();
+      console.log("\nBot listening for feedback buttons. Press Ctrl+C to exit.");
+      break;
+    }
+
     case "login": {
       const { manualLogin } = await import("./scraper.js");
       await manualLogin();
@@ -173,6 +179,7 @@ BlueJag Scout — Instagram Fan Discovery for BlueJag
 COMMANDS:
   login                      Log in to Instagram manually (for 2FA accounts)
   run                        Run the scout (if DISCORD_BOT_TOKEN set, enables feedback buttons)
+  bot                        Start the bot without scanning (for reviewing existing fans)
   add <username>             Add an influencer to monitor
   list                       List all monitored influencers
   stats                      Show stats and learning summary
