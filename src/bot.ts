@@ -14,7 +14,7 @@ import {
   EmbedBuilder,
 } from "discord.js";
 import { processEngaged, processNotRelevant, processGreatFind } from "./learning.js";
-import { setBotChannel, setLogChannel } from "./discord.js";
+import { setBotChannel, setLogChannel, sendFeedbackLog } from "./discord.js";
 import dotenv from "dotenv";
 
 dotenv.config();
@@ -99,6 +99,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
             embeds: [updated],
             components: [disabledButtons(username)],
           });
+          sendFeedbackLog("engaged", username);
           break;
         }
 
@@ -133,6 +134,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
             embeds: [updated],
             components: [disabledButtons(username)],
           });
+          sendFeedbackLog("great_find", username);
           break;
         }
       }
@@ -175,6 +177,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         content: `❌ @${username} skipped: ${labels[reason]}`,
         components: [],
       });
+      sendFeedbackLog("not_relevant", username, labels[reason]);
 
       // Update the original fan card
       const channel = interaction.message.channel as TextChannel;
@@ -207,6 +210,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         content: `❌ @${username} skipped: "${reason}"`,
         flags: [MessageFlags.Ephemeral],
       });
+      sendFeedbackLog("not_relevant", username, reason);
 
       // Update the original fan card
       const channel = interaction.channel as TextChannel;

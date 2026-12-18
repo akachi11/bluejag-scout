@@ -186,6 +186,19 @@ export async function sendError(message: string) {
   });
 }
 
+export async function sendFeedbackLog(action: string, username: string, reason?: string) {
+  const labels: Record<string, { emoji: string; text: string; color: number }> = {
+    engaged: { emoji: "✅", text: "Engaged", color: 0x2ecc71 },
+    great_find: { emoji: "⭐", text: "Great Find", color: 0xf1c40f },
+    not_relevant: { emoji: "❌", text: "Not Relevant", color: 0xe74c3c },
+  };
+  const info = labels[action] || { emoji: "❓", text: action, color: 0x95a5a6 };
+  const desc = reason
+    ? `${info.emoji} **@${username}** — ${info.text}: ${reason}`
+    : `${info.emoji} **@${username}** — ${info.text}`;
+  await sendToLog({ title: "Feedback", description: desc, color: info.color });
+}
+
 export async function sendLearningSummary(summaryText: string) {
   await sendToLog({
     title: "📚 BlueJag Scout — Weekly Learning Report",
