@@ -50,11 +50,16 @@ export function isGymRelated(text: string): boolean {
 }
 
 export function isBrandAccount(bio: string, username: string): boolean {
-  if (!bio) return false;
-  const lower = bio.toLowerCase();
+  return getBrandPenalty(bio, username) <= -0.25;
+}
+
+export function getBrandPenalty(bio: string, username: string): number {
+  let penalty = 0;
+  const bioLower = (bio || "").toLowerCase();
+  const userLower = (username || "").toLowerCase();
 
   for (const pattern of SKIP_BIO_PATTERNS) {
-    if (pattern.test(bio)) return true;
+    if (pattern.test(bio || "")) penalty -= 0.15;
   }
 
   const learnedBrandRules = getFilterRules().filter((r) => r.rule_type === "brand_keyword");
@@ -62,11 +67,19 @@ export function isBrandAccount(bio: string, username: string): boolean {
 
   let brandSignals = 0;
   for (const keyword of allBrandKeywords) {
-    if (lower.includes(keyword.toLowerCase())) brandSignals++;
+    if (bioLower.includes(keyword.toLowerCase())) brandSignals++;
   }
 
-  // 2+ brand signals = likely a brand
-  return brandSignals >= 2;
+  penalty -= brandSignals * 0.06;
+
+  const usernameSignals = ["official", "hq", "store", "shop", "wear", "apparel", "brand", "co"];
+  for (const signal of usernameSignals) {
+    if (userLower.includes(signal)) {
+      penalty -= 0.08;
+    }
+  }
+
+  return Math.max(-0.5, penalty);
 }
 
 export function calculateQualityScore(profile: {

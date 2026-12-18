@@ -100,7 +100,52 @@ function initTables() {
     )
   `);
 
+  migrateDb(d);
   save();
+}
+
+function migrateDb(d: SqlJsDatabase) {
+  const addColumn = (table: string, col: string, type: string) => {
+    try { d.run(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`); } catch {}
+  };
+
+  addColumn("fans", "last_post_scan", "TEXT");
+  addColumn("fans", "is_consistent", "INTEGER DEFAULT 0");
+  addColumn("fans", "consecutive_good_scans", "INTEGER DEFAULT 0");
+
+  d.run(`
+    CREATE TABLE IF NOT EXISTS learning_rules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      rule_type TEXT NOT NULL,
+      pattern TEXT NOT NULL,
+      weight REAL DEFAULT -0.05,
+      confirmations INTEGER DEFAULT 1,
+      contradictions INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT (datetime('now')),
+      last_reinforced_at TEXT DEFAULT (datetime('now')),
+      UNIQUE(rule_type, pattern)
+    )
+  `);
+
+  d.run(`
+    CREATE TABLE IF NOT EXISTS feedback_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      fan_username TEXT NOT NULL,
+      action TEXT NOT NULL,
+      reason TEXT,
+      created_at TEXT DEFAULT (datetime('now'))
+    )
+  `);
+
+  d.run(`
+    CREATE TABLE IF NOT EXISTS auto_skip_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      fan_username TEXT NOT NULL,
+      rule_id INTEGER,
+      skipped_at TEXT DEFAULT (datetime('now')),
+      undone INTEGER DEFAULT 0
+    )
+  `);
 }
 
 function queryAll(sql: string, params: any[] = []): any[] {
@@ -275,4 +320,139 @@ export function getStats() {
     interactedPosts: queryOne("SELECT COUNT(*) as c FROM posts WHERE interacted = 1")?.c ?? 0,
     totalRuns: queryOne("SELECT COUNT(*) as c FROM scan_log")?.c ?? 0,
   };
+}
+
+// --- Learning rules ---
+
+export function getOrCreateLearningRule(ruleType: string, pattern: string, weight: number): any {
+  const existing = queryOne(
+    "SELECT * FROM learning_rules WHERE rule_type = ? AND pattern = ?",
+    [ruleType, pattern]
+  );
+  if (existing) {
+    execute(
+      "UPDATE learning_rules SET confirmations = confirmations + 1, last_reinforced_at = datetime('now') WHERE id = ?",
+      [existing.id]
+    );
+    return { ...existing, confirmations: existing.confirmations + 1 };
+  }
+  execute(
+    "INSERT INTO learning_rules (rule_type, pattern, weight) VALUES (?, ?, ?)",
+    [ruleType, pattern, weight]
+  );
+  return queryOne(
+    "SELECT * FROM learning_rules WHERE rule_type = ? AND pattern = ?",
+    [ruleType, pattern]
+  );
+}
+
+export function getAllLearningRules(): any[] {
+  return queryAll("SELECT * FROM learning_rules");
+}
+
+export function reinforceLearningRule(id: number) {
+  execute(
+    "UPDATE learning_rules SET confirmations = confirmations + 1, last_reinforced_at = datetime('now') WHERE id = ?",
+    [id]
+  );
+}
+
+export function contradictLearningRule(id: number) {
+  execute(
+    "UPDATE learning_rules SET contradictions = contradictions + 1 WHERE id = ?",
+    [id]
+  );
+}
+
+export function deleteLearningRule(id: number) {
+  execute("DELETE FROM learning_rules WHERE id = ?", [id]);
+}
+
+export function decayLearningRules() {
+  execute(
+    `UPDATE learning_rules SET confirmations = MAX(1, confirmations - 1)
+     WHERE last_reinforced_at < datetime('now', '-30 days') AND confirmations > 1`
+  );
+}
+
+// --- Feedback log ---
+
+export function logFeedback(username: string, action: string, reason?: string) {
+  execute(
+    "INSERT INTO feedback_log (fan_username, action, reason) VALUES (?, ?, ?)",
+    [username, action, reason ?? null]
+  );
+}
+
+export function getFeedbackStats() {
+  return {
+    engaged: queryOne("SELECT COUNT(*) as c FROM feedback_log WHERE action = 'engaged'")?.c ?? 0,
+    notRelevant: queryOne("SELECT COUNT(*) as c FROM feedback_log WHERE action = 'not_relevant'")?.c ?? 0,
+    greatFinds: queryOne("SELECT COUNT(*) as c FROM feedback_log WHERE action = 'great_find'")?.c ?? 0,
+    rulesLearned: queryOne("SELECT COUNT(*) as c FROM learning_rules")?.c ?? 0,
+  };
+}
+
+// --- Auto-skip log ---
+
+export function logAutoSkip(username: string, ruleId: number) {
+  execute(
+    "INSERT INTO auto_skip_log (fan_username, rule_id) VALUES (?, ?)",
+    [username, ruleId]
+  );
+}
+
+export function undoAutoSkips(ruleId: number) {
+  const skipped = queryAll(
+    "SELECT fan_username FROM auto_skip_log WHERE rule_id = ? AND undone = 0",
+    [ruleId]
+  );
+  for (const row of skipped) {
+    execute("UPDATE fans SET skipped = 0, skip_reason = NULL WHERE username = ?", [row.fan_username]);
+  }
+  execute("UPDATE auto_skip_log SET undone = 1 WHERE rule_id = ?", [ruleId]);
+  return skipped.length;
+}
+
+// --- Consistent fans + rescan ---
+
+export function getFan(username: string): any | null {
+  return queryOne("SELECT * FROM fans WHERE username = ?", [username]);
+}
+
+export function updateFanPostScan(username: string) {
+  execute("UPDATE fans SET last_post_scan = datetime('now') WHERE username = ?", [username]);
+}
+
+export function incrementConsecutiveGoodScans(username: string) {
+  execute(
+    "UPDATE fans SET consecutive_good_scans = consecutive_good_scans + 1 WHERE username = ?",
+    [username]
+  );
+  const fan = queryOne("SELECT consecutive_good_scans FROM fans WHERE username = ?", [username]);
+  if (fan && fan.consecutive_good_scans >= 3) {
+    execute("UPDATE fans SET is_consistent = 1 WHERE username = ?", [username]);
+  }
+}
+
+export function getConsistentFansDueForRescan(limit: number): any[] {
+  return queryAll(
+    `SELECT * FROM fans
+     WHERE is_consistent = 1 AND skipped = 0 AND is_private = 0
+       AND (last_post_scan IS NULL OR last_post_scan < datetime('now', '-7 days'))
+     ORDER BY quality_score DESC
+     LIMIT ?`,
+    [limit]
+  );
+}
+
+export function getFansWithNewPostPotential(olderThanDays: number, limit: number): any[] {
+  return queryAll(
+    `SELECT * FROM fans
+     WHERE is_private = 0 AND skipped = 0 AND times_surfaced > 0
+       AND (last_post_scan IS NULL OR last_post_scan < datetime('now', '-' || ? || ' days'))
+     ORDER BY quality_score DESC
+     LIMIT ?`,
+    [olderThanDays, limit]
+  );
 }
