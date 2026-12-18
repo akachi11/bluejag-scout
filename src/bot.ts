@@ -259,7 +259,18 @@ export async function startBot(): Promise<void> {
     console.log("No DISCORD_CHANNEL_ID in .env — running without bot (no feedback buttons).");
     return;
   }
-  await client.login(token);
+
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    try {
+      await client.login(token);
+      return;
+    } catch (e: any) {
+      if (attempt === 5) throw e;
+      const wait = attempt * 5;
+      console.log(`Discord connect failed (attempt ${attempt}/5): ${e.message}. Retrying in ${wait}s...`);
+      await new Promise((r) => setTimeout(r, wait * 1000));
+    }
+  }
 }
 
 export function isBotRunning(): boolean {
