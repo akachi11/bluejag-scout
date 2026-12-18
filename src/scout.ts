@@ -29,6 +29,7 @@ const MIN_GYM_POSTS = 1;
 const CONSISTENT_FANS_PER_RUN = 3;
 const AUTO_SKIP_THRESHOLD = 0.15;
 const RESCAN_DAYS = 3;
+const MAX_INFLUENCERS_PER_RUN = 5;
 
 export async function runScout() {
   const startTime = Date.now();
@@ -40,7 +41,7 @@ export async function runScout() {
   let commentersChecked = 0;
   let consistentChecked = 0;
   let resurfaced = 0;
-  let influencerScanned = "";
+  const influencersScanned: string[] = [];
 
   try {
     await scraper.init();
@@ -56,84 +57,92 @@ export async function runScout() {
       return;
     }
 
-    const randomInfluencer = influencers[Math.floor(Math.random() * influencers.length)];
-    influencerScanned = randomInfluencer;
     const db = getDb();
-    console.log(`Scanning influencer: @${influencerScanned}`);
-
-    const postUrls = await scraper.getInfluencerGymPosts(influencerScanned, 9);
-    console.log(`Found ${postUrls.length} posts from @${influencerScanned}\n`);
-
     const ownUsername = process.env.INSTAGRAM_USERNAME?.toLowerCase();
     const influencerSet = new Set(influencers.map((u) => u.toLowerCase()));
     const processedCommenters = new Set<string>();
 
-    for (const postUrl of postUrls) {
-      if (fansSurfacedThisRun >= FANS_PER_RUN) break;
+    // Shuffle influencer list so we start from a random one each run
+    const shuffled = [...influencers].sort(() => Math.random() - 0.5);
+    const maxInfluencers = Math.min(shuffled.length, MAX_INFLUENCERS_PER_RUN);
 
-      const postId = postUrl.split("/p/")[1]?.slice(0, 8) ?? "???";
-      console.log(`📌 Post ${postId}...`);
+    for (let i = 0; i < maxInfluencers && fansSurfacedThisRun < FANS_PER_RUN; i++) {
+      const currentInfluencer = shuffled[i];
+      influencersScanned.push(currentInfluencer);
+      console.log(`\n🔍 Scanning influencer: @${currentInfluencer} (${i + 1}/${maxInfluencers})`);
 
-      const commenters = await scraper.getPostCommenters(postUrl, 20);
-      console.log(`  ${commenters.length} commenters found`);
+      const postUrls = await scraper.getInfluencerGymPosts(currentInfluencer, 9);
+      console.log(`Found ${postUrls.length} posts from @${currentInfluencer}\n`);
 
-      for (const commenter of commenters) {
+      if (postUrls.length === 0) continue;
+
+      for (const postUrl of postUrls) {
         if (fansSurfacedThisRun >= FANS_PER_RUN) break;
-        const commenterLower = commenter.toLowerCase();
-        if (commenterLower === ownUsername) continue;
-        if (influencerSet.has(commenterLower)) continue;
-        if (processedCommenters.has(commenter)) continue;
-        processedCommenters.add(commenter);
 
-        try {
-          const existing = getFan(commenter);
+        const postId = postUrl.split("/p/")[1]?.slice(0, 8) ?? "???";
+        console.log(`📌 Post ${postId}...`);
 
-          if (existing) {
-            if (existing.skipped) {
-              console.log(`  → @${commenter} — skipped, passing`);
-              continue;
-            }
-            if (existing.is_private) {
-              console.log(`  → @${commenter} — private, passing`);
-              continue;
-            }
+        const commenters = await scraper.getPostCommenters(postUrl, 20);
+        console.log(`  ${commenters.length} commenters found`);
 
-            const lastScan = existing.last_post_scan;
-            if (lastScan) {
-              const scanDate = new Date(lastScan);
-              const daysSince = (Date.now() - scanDate.getTime()) / (1000 * 60 * 60 * 24);
-              if (daysSince < RESCAN_DAYS) {
-                console.log(`  → @${commenter} — scanned ${Math.round(daysSince)}d ago, passing`);
+        for (const commenter of commenters) {
+          if (fansSurfacedThisRun >= FANS_PER_RUN) break;
+          const commenterLower = commenter.toLowerCase();
+          if (commenterLower === ownUsername) continue;
+          if (influencerSet.has(commenterLower)) continue;
+          if (processedCommenters.has(commenter)) continue;
+          processedCommenters.add(commenter);
+
+          try {
+            const existing = getFan(commenter);
+
+            if (existing) {
+              if (existing.skipped) {
+                console.log(`  → @${commenter} — skipped, passing`);
                 continue;
               }
+              if (existing.is_private) {
+                console.log(`  → @${commenter} — private, passing`);
+                continue;
+              }
+
+              const lastScan = existing.last_post_scan;
+              if (lastScan) {
+                const scanDate = new Date(lastScan);
+                const daysSince = (Date.now() - scanDate.getTime()) / (1000 * 60 * 60 * 24);
+                if (daysSince < RESCAN_DAYS) {
+                  console.log(`  → @${commenter} — scanned ${Math.round(daysSince)}d ago, passing`);
+                  continue;
+                }
+              }
+
+              console.log(`  → @${commenter} — re-checking for new posts...`);
+              const result = await rescanFanForNewPosts(scraper, commenter, existing);
+              if (result.surfaced) {
+                fansSurfacedThisRun++;
+                postsSurfacedThisRun += result.postCount;
+                resurfaced++;
+                console.log(`    🔄 RESURFACED with ${result.postCount} new posts`);
+              } else {
+                console.log(`    ✗ no new posts to surface`);
+              }
+              commentersChecked++;
+              continue;
             }
 
-            console.log(`  → @${commenter} — re-checking for new posts...`);
-            const result = await rescanFanForNewPosts(scraper, commenter, existing);
+            const result = await processNewCommenter(scraper, commenter, currentInfluencer);
+            commentersChecked++;
+
             if (result.surfaced) {
               fansSurfacedThisRun++;
               postsSurfacedThisRun += result.postCount;
-              resurfaced++;
-              console.log(`    🔄 RESURFACED with ${result.postCount} new posts`);
-            } else {
-              console.log(`    ✗ no new posts to surface`);
+              console.log(`    🚀 SENT TO DISCORD — ${result.gymPostCount} gym posts (${fansSurfacedThisRun}/${FANS_PER_RUN})`);
+            } else if (result.reason) {
+              console.log(`    ✗ ${result.reason}`);
             }
-            commentersChecked++;
-            continue;
+          } catch (e: any) {
+            console.log(`    ⚠ error: ${e.message?.slice(0, 80)}`);
           }
-
-          const result = await processNewCommenter(scraper, commenter, influencerScanned);
-          commentersChecked++;
-
-          if (result.surfaced) {
-            fansSurfacedThisRun++;
-            postsSurfacedThisRun += result.postCount;
-            console.log(`    🚀 SENT TO DISCORD — ${result.gymPostCount} gym posts (${fansSurfacedThisRun}/${FANS_PER_RUN})`);
-          } else if (result.reason) {
-            console.log(`    ✗ ${result.reason}`);
-          }
-        } catch (e: any) {
-          console.log(`    ⚠ error: ${e.message?.slice(0, 80)}`);
         }
       }
     }
@@ -165,14 +174,16 @@ export async function runScout() {
       }
     }
 
-    logScan(influencerScanned, commentersChecked, fansSurfacedThisRun, postsSurfacedThisRun);
+    for (const inf of influencersScanned) {
+      logScan(inf, commentersChecked, fansSurfacedThisRun, postsSurfacedThisRun);
+    }
 
     const stats = getStats();
     await sendRunSummary({
       fansFound: commentersChecked,
       fansSurfaced: fansSurfacedThisRun,
       postsSurfaced: postsSurfacedThisRun,
-      influencerScanned,
+      influencerScanned: influencersScanned.map((i) => `@${i}`).join(", "),
       totalFansInDb: stats.totalFans,
       totalInteracted: stats.interactedPosts,
       runTime: Date.now() - startTime,
@@ -180,7 +191,7 @@ export async function runScout() {
       resurfaced,
     });
 
-    console.log(`\n✅ Run complete. ${fansSurfacedThisRun} fans, ${postsSurfacedThisRun} posts sent to Discord.`);
+    console.log(`\n✅ Run complete. ${fansSurfacedThisRun} fans, ${postsSurfacedThisRun} posts sent to Discord (scanned ${influencersScanned.length} influencers).`);
   } catch (err: any) {
     console.error("Scout error:", err);
     await sendError(`Run failed: ${err.message}`);
