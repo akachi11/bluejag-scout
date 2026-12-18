@@ -11,9 +11,10 @@ import {
   TextInputStyle,
   TextChannel,
   MessageFlags,
+  EmbedBuilder,
 } from "discord.js";
 import { processEngaged, processNotRelevant, processGreatFind } from "./learning.js";
-import { setBotChannel } from "./discord.js";
+import { setBotChannel, setLogChannel } from "./discord.js";
 import dotenv from "dotenv";
 
 dotenv.config();
@@ -24,37 +25,82 @@ const client = new Client({
 
 client.once(Events.ClientReady, async (c) => {
   console.log(`Discord bot ready as ${c.user.tag}`);
+
   const channelId = process.env.DISCORD_CHANNEL_ID;
   if (channelId) {
     try {
       const channel = await c.channels.fetch(channelId);
       if (channel?.isTextBased()) {
         setBotChannel(channel as TextChannel);
-        console.log(`Sending to #${(channel as TextChannel).name}`);
+        console.log(`Sending fans to #${(channel as TextChannel).name}`);
       }
     } catch (e: any) {
       console.error(`Could not fetch channel ${channelId}: ${e.message}`);
     }
   }
+
+  const logChannelId = process.env.DISCORD_LOG_CHANNEL_ID;
+  if (logChannelId) {
+    try {
+      const channel = await c.channels.fetch(logChannelId);
+      if (channel?.isTextBased()) {
+        setLogChannel(channel as TextChannel);
+        console.log(`Sending logs to #${(channel as TextChannel).name}`);
+      }
+    } catch (e: any) {
+      console.error(`Could not fetch log channel ${logChannelId}: ${e.message}`);
+    }
+  }
 });
+
+function disabledButtons(username: string): ActionRowBuilder<ButtonBuilder> {
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`engaged:${username}`)
+      .setLabel("Engaged")
+      .setEmoji("✅")
+      .setStyle(ButtonStyle.Success)
+      .setDisabled(true),
+    new ButtonBuilder()
+      .setCustomId(`not_relevant:${username}`)
+      .setLabel("Not Relevant")
+      .setEmoji("❌")
+      .setStyle(ButtonStyle.Danger)
+      .setDisabled(true),
+    new ButtonBuilder()
+      .setCustomId(`great_find:${username}`)
+      .setLabel("Great Find")
+      .setEmoji("⭐")
+      .setStyle(ButtonStyle.Primary)
+      .setDisabled(true),
+  );
+}
 
 client.on(Events.InteractionCreate, async (interaction) => {
   try {
     if (interaction.isButton()) {
-      await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
+      await interaction.deferUpdate();
 
       const colonIdx = interaction.customId.indexOf(":");
       if (colonIdx === -1) return;
       const action = interaction.customId.slice(0, colonIdx);
       const username = interaction.customId.slice(colonIdx + 1);
 
+      const originalEmbed = interaction.message.embeds[0];
+      if (!originalEmbed) return;
+
       switch (action) {
-        case "engaged":
+        case "engaged": {
           processEngaged(username);
-          await interaction.editReply({
-            content: `✅ Marked @${username} as engaged. Quality boosted and similar fans promoted.`,
+          const updated = EmbedBuilder.from(originalEmbed)
+            .setColor(0x2ecc71)
+            .setFooter({ text: "✅ Engaged — quality boosted" });
+          await interaction.message.edit({
+            embeds: [updated],
+            components: [disabledButtons(username)],
           });
           break;
+        }
 
         case "not_relevant": {
           const reasonRow = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
@@ -70,19 +116,25 @@ client.on(Events.InteractionCreate, async (interaction) => {
                 { label: "Other", value: "other", description: "Type a custom reason" },
               )
           );
-          await interaction.editReply({
+          await interaction.followUp({
             content: `Why is @${username} not relevant?`,
             components: [reasonRow],
+            flags: [MessageFlags.Ephemeral],
           });
           break;
         }
 
-        case "great_find":
+        case "great_find": {
           processGreatFind(username);
-          await interaction.editReply({
-            content: `⭐ @${username} marked as a great find! Learning what makes this account ideal.`,
+          const updated = EmbedBuilder.from(originalEmbed)
+            .setColor(0xf1c40f)
+            .setFooter({ text: "⭐ Great Find — learning ideal patterns" });
+          await interaction.message.edit({
+            embeds: [updated],
+            components: [disabledButtons(username)],
           });
           break;
+        }
       }
     }
 
@@ -120,9 +172,28 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
       processNotRelevant(username, reason);
       await interaction.update({
-        content: `❌ @${username} skipped: ${labels[reason]}. Learning to avoid similar accounts.`,
+        content: `❌ @${username} skipped: ${labels[reason]}`,
         components: [],
       });
+
+      // Update the original fan card
+      const channel = interaction.message.channel as TextChannel;
+      try {
+        const messages = await channel.messages.fetch({ limit: 50 });
+        const fanMsg = messages.find(
+          (m) => m.author.id === interaction.client.user!.id
+            && m.embeds[0]?.title?.includes(`@${username}`)
+        );
+        if (fanMsg) {
+          const updated = EmbedBuilder.from(fanMsg.embeds[0])
+            .setColor(0xe74c3c)
+            .setFooter({ text: `❌ Skipped — ${labels[reason]}` });
+          await fanMsg.edit({
+            embeds: [updated],
+            components: [disabledButtons(username)],
+          });
+        }
+      } catch {}
     }
 
     if (interaction.isModalSubmit()) {
@@ -133,12 +204,33 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
       processNotRelevant(username, reason);
       await interaction.reply({
-        content: `❌ @${username} skipped: "${reason}". Learning to avoid similar accounts.`,
+        content: `❌ @${username} skipped: "${reason}"`,
         flags: [MessageFlags.Ephemeral],
       });
+
+      // Update the original fan card
+      const channel = interaction.channel as TextChannel;
+      if (channel) {
+        try {
+          const messages = await channel.messages.fetch({ limit: 50 });
+          const fanMsg = messages.find(
+            (m) => m.author.id === interaction.client.user!.id
+              && m.embeds[0]?.title?.includes(`@${username}`)
+          );
+          if (fanMsg) {
+            const updated = EmbedBuilder.from(fanMsg.embeds[0])
+              .setColor(0xe74c3c)
+              .setFooter({ text: `❌ Skipped — ${reason}` });
+            await fanMsg.edit({
+              embeds: [updated],
+              components: [disabledButtons(username)],
+            });
+          }
+        } catch {}
+      }
     }
   } catch (e: any) {
-    if (e.code === 10062) return; // Unknown interaction — button from a previous session, ignore
+    if (e.code === 10062) return;
     console.error("Interaction error:", e.message);
     try {
       if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {

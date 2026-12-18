@@ -11,9 +11,26 @@ dotenv.config();
 
 const WEBHOOK_URL = process.env.DISCORD_WEBHOOK_URL!;
 let botChannel: TextChannel | null = null;
+let logChannel: TextChannel | null = null;
 
 export function setBotChannel(channel: TextChannel) {
   botChannel = channel;
+}
+
+export function setLogChannel(channel: TextChannel) {
+  logChannel = channel;
+}
+
+async function sendToLog(embed: { title: string; description: string; color: number }) {
+  const target = logChannel || botChannel;
+  if (target) {
+    const e = new EmbedBuilder()
+      .setTitle(embed.title)
+      .setDescription(embed.description)
+      .setColor(embed.color)
+      .setTimestamp();
+    await target.send({ embeds: [e] });
+  }
 }
 
 interface FanReport {
@@ -144,13 +161,14 @@ export async function sendRunSummary(stats: {
     timestamp: new Date().toISOString(),
   };
 
-  if (botChannel) {
+  const target = logChannel || botChannel;
+  if (target) {
     const embed = new EmbedBuilder()
       .setTitle(embedData.title)
       .setDescription(embedData.description)
       .setColor(embedData.color)
       .setTimestamp();
-    await botChannel.send({ embeds: [embed] });
+    await target.send({ embeds: [embed] });
   } else {
     await fetch(WEBHOOK_URL, {
       method: "POST",
@@ -161,55 +179,19 @@ export async function sendRunSummary(stats: {
 }
 
 export async function sendError(message: string) {
-  const embedData = {
+  await sendToLog({
     title: "⚠️ BlueJag Scout — Error",
     description: message,
     color: 0xe74c3c,
-    timestamp: new Date().toISOString(),
-  };
-
-  if (botChannel) {
-    const embed = new EmbedBuilder()
-      .setTitle(embedData.title)
-      .setDescription(embedData.description)
-      .setColor(embedData.color)
-      .setTimestamp();
-    await botChannel.send({ embeds: [embed] });
-  } else {
-    try {
-      await fetch(WEBHOOK_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ embeds: [embedData] }),
-      });
-    } catch {}
-  }
+  });
 }
 
 export async function sendLearningSummary(summaryText: string) {
-  const embedData = {
+  await sendToLog({
     title: "📚 BlueJag Scout — Weekly Learning Report",
     description: summaryText,
     color: 0x9b59b6,
-    timestamp: new Date().toISOString(),
-  };
-
-  if (botChannel) {
-    const embed = new EmbedBuilder()
-      .setTitle(embedData.title)
-      .setDescription(embedData.description)
-      .setColor(embedData.color)
-      .setTimestamp();
-    await botChannel.send({ embeds: [embed] });
-  } else {
-    try {
-      await fetch(WEBHOOK_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ embeds: [embedData] }),
-      });
-    } catch {}
-  }
+  });
 }
 
 function formatPostType(type: string): string {
