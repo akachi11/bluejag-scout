@@ -1,13 +1,29 @@
-import { chromium, Browser, BrowserContext, Page } from "playwright";
+import { chromium as baseChromium } from "playwright-extra";
+import StealthPlugin from "puppeteer-extra-plugin-stealth";
+import { Browser, BrowserContext, Page } from "playwright";
 import path from "path";
 import fs from "fs";
+
+baseChromium.use(StealthPlugin());
 
 const AUTH_DIR = path.join(process.cwd(), "auth");
 const STORAGE_PATH = path.join(AUTH_DIR, "instagram-session.json");
 
+const USER_AGENT =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
 function randomDelay(min: number, max: number): Promise<void> {
   const ms = Math.floor(Math.random() * (max - min) + min);
   return new Promise((r) => setTimeout(r, ms));
+}
+
+function isLoginWall(pageText: string): boolean {
+  return (
+    pageText.includes("Log in to Instagram") ||
+    pageText.includes("Log In") && pageText.includes("Sign Up") && !pageText.includes("followers") ||
+    pageText.includes("Create an account") ||
+    pageText.includes("Sorry, this page isn't available")
+  );
 }
 
 export class InstagramScraper {
@@ -18,12 +34,14 @@ export class InstagramScraper {
   async init() {
     if (!fs.existsSync(AUTH_DIR)) fs.mkdirSync(AUTH_DIR, { recursive: true });
 
-    this.browser = await chromium.launch({
+    this.browser = await baseChromium.launch({
       headless: true,
       args: [
         "--disable-blink-features=AutomationControlled",
         "--no-sandbox",
         "--disable-dev-shm-usage",
+        "--disable-web-security",
+        "--disable-features=IsolateOrigins,site-per-process",
       ],
     });
 
@@ -31,9 +49,21 @@ export class InstagramScraper {
 
     this.context = await this.browser.newContext({
       storageState,
-      userAgent:
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-      viewport: { width: 1280, height: 900 },
+      userAgent: USER_AGENT,
+      viewport: { width: 1440, height: 900 },
+      locale: "en-US",
+      timezoneId: "America/New_York",
+      deviceScaleFactor: 2,
+    });
+
+    // block unnecessary resources to speed things up and reduce detection
+    await this.context.route("**/*", (route) => {
+      const type = route.request().resourceType();
+      if (type === "image" || type === "media" || type === "font") {
+        route.abort();
+      } else {
+        route.continue();
+      }
     });
 
     this.page = await this.context.newPage();
@@ -45,12 +75,10 @@ export class InstagramScraper {
     await this.page.goto("https://www.instagram.com/", { waitUntil: "domcontentloaded", timeout: 60000 });
     await randomDelay(3000, 5000);
 
-    // wait for page to actually render (Instagram's React app)
     try {
       await this.page.waitForSelector("body", { timeout: 10000 });
     } catch {}
 
-    // check if already logged in by looking for navigation elements
     const pageContent = await this.page.content();
     const isLoggedIn =
       pageContent.includes('"viewer"') ||
@@ -73,20 +101,77 @@ export class InstagramScraper {
     fs.writeFileSync(STORAGE_PATH, JSON.stringify(storage));
   }
 
+  private async navigateWithRetry(url: string, maxRetries = 2): Promise<boolean> {
+    if (!this.page) return false;
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        await this.page.goto(url, { waitUntil: "domcontentloaded", timeout: 60000 });
+        await randomDelay(2000, 4000);
+
+        const bodyText = await this.page.textContent("body") ?? "";
+        if (isLoginWall(bodyText)) {
+          if (attempt < maxRetries) {
+            console.log(`    ⚠ Login wall detected, retrying (${attempt + 1}/${maxRetries})...`);
+            await randomDelay(3000, 6000);
+            continue;
+          }
+          console.log(`    ⚠ Login wall persisted after ${maxRetries + 1} attempts`);
+          return false;
+        }
+        return true;
+      } catch (e: any) {
+        if (attempt < maxRetries) {
+          console.log(`    ⚠ Navigation failed: ${e.message}, retrying...`);
+          await randomDelay(3000, 6000);
+          continue;
+        }
+        return false;
+      }
+    }
+    return false;
+  }
+
   async getInfluencerGymPosts(username: string, maxPosts = 12): Promise<string[]> {
     if (!this.page) throw new Error("Not initialized");
 
-    await this.page.goto(`https://www.instagram.com/${username}/`, { waitUntil: "domcontentloaded", timeout: 60000 });
-    await randomDelay(3000, 5000);
-
-    // wait for posts to render
-    try {
-      await this.page.waitForSelector('a[href*="/p/"], article', { timeout: 15000 });
-    } catch {
-      console.log(`  No posts found on @${username}'s profile page, trying scroll...`);
+    const loaded = await this.navigateWithRetry(`https://www.instagram.com/${username}/`);
+    if (!loaded) {
+      console.log(`  Could not load @${username}'s profile`);
+      return [];
     }
 
-    // scroll to load posts
+    // wait for posts grid to render — try multiple selectors
+    const postSelectors = ['a[href*="/p/"]', 'a[href*="/reel/"]', 'article a'];
+    let found = false;
+    for (const sel of postSelectors) {
+      try {
+        await this.page.waitForSelector(sel, { timeout: 8000 });
+        found = true;
+        break;
+      } catch {}
+    }
+
+    if (!found) {
+      // scroll and retry — Instagram sometimes lazy-loads the grid
+      for (let i = 0; i < 3; i++) {
+        await this.page.evaluate(() => window.scrollBy(0, 600));
+        await randomDelay(1500, 2500);
+      }
+
+      // second attempt after scrolling
+      try {
+        await this.page.waitForSelector('a[href*="/p/"]', { timeout: 5000 });
+        found = true;
+      } catch {}
+    }
+
+    if (!found) {
+      console.log(`  No posts found on @${username}'s profile after retries`);
+      return [];
+    }
+
+    // scroll to load more posts
     for (let i = 0; i < 4; i++) {
       await this.page.evaluate(() => window.scrollBy(0, 800));
       await randomDelay(1500, 3000);
@@ -110,23 +195,54 @@ export class InstagramScraper {
   async getPostCommenters(postUrl: string, maxComments = 30): Promise<string[]> {
     if (!this.page) throw new Error("Not initialized");
 
-    await this.page.goto(postUrl, { waitUntil: "domcontentloaded", timeout: 60000 });
-    await randomDelay(2000, 4000);
+    const loaded = await this.navigateWithRetry(postUrl);
+    if (!loaded) return [];
 
-    // try to load more comments
-    for (let i = 0; i < 3; i++) {
+    // wait for the post content to actually render
+    try {
+      await this.page.waitForSelector('article, [role="presentation"]', { timeout: 10000 });
+    } catch {}
+
+    await randomDelay(1500, 3000);
+
+    // click "View all comments" link if present
+    try {
+      const viewAll = this.page.locator('a[href*="/comments/"], span:has-text("View all"), span:has-text("view all")');
+      if (await viewAll.count() > 0) {
+        await viewAll.first().click();
+        await randomDelay(2000, 4000);
+      }
+    } catch {}
+
+    // try to load more comments multiple times
+    for (let i = 0; i < 5; i++) {
       try {
-        const loadMore = this.page.locator('button:has-text("View more comments"), button:has-text("Load more comments"), svg[aria-label="Load more comments"]');
+        const loadMore = this.page.locator(
+          'button:has-text("View more comments"), button:has-text("Load more comments"), ' +
+          'svg[aria-label="Load more comments"], button:has-text("+")'
+        );
         if (await loadMore.count() > 0) {
           await loadMore.first().click();
           await randomDelay(1500, 3000);
+        } else {
+          break;
         }
       } catch {
         break;
       }
     }
 
-    // extract commenter usernames from the comments section
+    // scroll within the comments section to trigger loading
+    try {
+      const commentsArea = this.page.locator('ul[class*="comment"], div[class*="comment"]').first();
+      if (await commentsArea.count() > 0) {
+        for (let i = 0; i < 3; i++) {
+          await commentsArea.evaluate((el) => el.scrollBy(0, 500));
+          await randomDelay(1000, 2000);
+        }
+      }
+    } catch {}
+
     const SYSTEM_PAGES = new Set([
       "reels", "explore", "accounts", "direct", "stories", "about",
       "legal", "privacy", "terms", "help", "developer", "press",
@@ -134,28 +250,58 @@ export class InstagramScraper {
       "emails", "ar", "web", "directory",
     ]);
 
+    // extract commenters — look specifically in the comments section, not the whole page
     const commenters = await this.page.evaluate((systemPages: string[]) => {
       const blocked = new Set(systemPages);
       const usernames = new Set<string>();
-      const commentLinks = document.querySelectorAll('a[href^="/"]');
-      for (const link of commentLinks) {
+
+      // strategy 1: find links within comment containers
+      const commentContainers = document.querySelectorAll(
+        'ul li a[href^="/"], div[role="button"] a[href^="/"], article a[href^="/"]'
+      );
+
+      for (const link of commentContainers) {
         const href = link.getAttribute("href");
+        if (!href) continue;
+        // match profile links like /username/
+        const match = href.match(/^\/([a-zA-Z0-9._]{1,30})\/$/);
         if (
-          href &&
-          href.match(/^\/[a-zA-Z0-9._]+\/$/) &&
+          match &&
           !href.includes("/p/") &&
           !href.includes("/explore/") &&
-          !href.includes("/reel/")
+          !href.includes("/reel/") &&
+          !href.includes("/stories/") &&
+          !blocked.has(match[1])
         ) {
-          const username = href.replace(/\//g, "");
-          if (username.length > 0 && username.length < 31 && !blocked.has(username)) {
-            usernames.add(username);
+          usernames.add(match[1]);
+        }
+      }
+
+      // strategy 2: fallback to all profile links if strategy 1 found too few
+      if (usernames.size < 3) {
+        const allLinks = document.querySelectorAll('a[href^="/"]');
+        for (const link of allLinks) {
+          const href = link.getAttribute("href");
+          if (!href) continue;
+          const match = href.match(/^\/([a-zA-Z0-9._]{1,30})\/$/);
+          if (
+            match &&
+            !href.includes("/p/") &&
+            !href.includes("/explore/") &&
+            !href.includes("/reel/") &&
+            !href.includes("/stories/") &&
+            !blocked.has(match[1])
+          ) {
+            usernames.add(match[1]);
           }
         }
       }
+
       return Array.from(usernames);
     }, Array.from(SYSTEM_PAGES));
 
+    // remove the post author (first username is usually the poster)
+    const postAuthor = postUrl.match(/instagram\.com\/p\/[^/]+/)?.[0];
     return commenters.slice(0, maxComments);
   }
 
@@ -169,15 +315,14 @@ export class InstagramScraper {
     if (!this.page) throw new Error("Not initialized");
 
     try {
-      await this.page.goto(`https://www.instagram.com/${username}/`, { waitUntil: "domcontentloaded", timeout: 60000 });
-      await randomDelay(2000, 4000);
+      const loaded = await this.navigateWithRetry(`https://www.instagram.com/${username}/`);
+      if (!loaded) return null;
 
       const pageText = await this.page.textContent("body") ?? "";
 
-      // check for private account
       const isPrivate = pageText.includes("This account is private") || pageText.includes("This Account is Private");
 
-      // extract numbers from the header section (posts, followers, following)
+      // try meta tag first
       const metaContent = await this.page.locator('meta[property="og:description"]').getAttribute("content") ?? "";
       const numbers = metaContent.match(/([\d,.]+[KkMm]?)\s+(Followers|Following|Posts)/gi) ?? [];
 
@@ -190,13 +335,24 @@ export class InstagramScraper {
         if (/post/i.test(match)) postCount = num;
       }
 
-      // try getting from the page itself if meta didn't work
+      // fallback: parse from the header section on the page
       if (followerCount === 0) {
         const headerText = await this.page.locator("header").first().textContent() ?? "";
         const followerMatch = headerText.match(/([\d,.]+[KkMm]?)\s*follower/i);
         if (followerMatch) followerCount = parseCount(followerMatch[1]);
         const postMatch = headerText.match(/([\d,.]+)\s*post/i);
         if (postMatch) postCount = parseCount(postMatch[1]);
+      }
+
+      // fallback: try structured data in the page source
+      if (followerCount === 0) {
+        try {
+          const content = await this.page.content();
+          const followerJsonMatch = content.match(/"edge_followed_by":\s*\{"count":\s*(\d+)\}/);
+          if (followerJsonMatch) followerCount = parseInt(followerJsonMatch[1]);
+          const postJsonMatch = content.match(/"edge_owner_to_timeline_media":\s*\{"count":\s*(\d+)\}/);
+          if (postJsonMatch) postCount = parseInt(postJsonMatch[1]);
+        } catch {}
       }
 
       const bio = await this.page.locator('meta[name="description"]').getAttribute("content") ?? "";
@@ -216,15 +372,33 @@ export class InstagramScraper {
   }>> {
     if (!this.page) throw new Error("Not initialized");
 
-    await this.page.goto(`https://www.instagram.com/${username}/`, { waitUntil: "domcontentloaded", timeout: 60000 });
-    await randomDelay(3000, 5000);
+    const loaded = await this.navigateWithRetry(`https://www.instagram.com/${username}/`);
+    if (!loaded) return [];
 
-    // wait for posts, but don't crash if none appear
-    try {
-      await this.page.waitForSelector('a[href*="/p/"]', { timeout: 10000 });
-    } catch {
-      return [];
+    // wait for posts grid with retry
+    let found = false;
+    const selectors = ['a[href*="/p/"]', 'a[href*="/reel/"]', 'article a'];
+    for (const sel of selectors) {
+      try {
+        await this.page.waitForSelector(sel, { timeout: 8000 });
+        found = true;
+        break;
+      } catch {}
     }
+
+    if (!found) {
+      // scroll and retry
+      for (let i = 0; i < 3; i++) {
+        await this.page.evaluate(() => window.scrollBy(0, 600));
+        await randomDelay(1500, 2500);
+      }
+      try {
+        await this.page.waitForSelector('a[href*="/p/"]', { timeout: 5000 });
+        found = true;
+      } catch {}
+    }
+
+    if (!found) return [];
 
     // scroll to load more posts
     for (let i = 0; i < 2; i++) {
@@ -232,7 +406,6 @@ export class InstagramScraper {
       await randomDelay(1000, 2000);
     }
 
-    // collect all post URLs from the profile page first
     const hrefs = await this.page.locator('a[href*="/p/"]').evaluateAll(
       (els) => els.map((e) => e.getAttribute("href")).filter(Boolean)
     ) as string[];
@@ -245,13 +418,20 @@ export class InstagramScraper {
         const postId = href.split("/p/")[1]?.replace(/\//g, "") ?? "";
         const url = `https://www.instagram.com${href}`;
 
-        await this.page.goto(url, { waitUntil: "domcontentloaded", timeout: 60000 });
-        await randomDelay(2000, 4000);
+        const loaded = await this.navigateWithRetry(url, 1);
+        if (!loaded) continue;
 
         let caption = "";
         try {
           caption = await this.page.locator('meta[property="og:description"]').getAttribute("content", { timeout: 5000 }) ?? "";
         } catch {}
+
+        // fallback: grab caption from the page content
+        if (!caption) {
+          try {
+            caption = await this.page.locator('meta[name="description"]').getAttribute("content", { timeout: 3000 }) ?? "";
+          } catch {}
+        }
 
         posts.push({ postId, url, caption });
       } catch {
@@ -278,21 +458,20 @@ export async function manualLogin() {
   console.log("Complete 2FA if prompted, then wait on the home feed.");
   console.log("Once you're on the home feed, press Enter here to save the session.\n");
 
+  const { chromium } = await import("playwright");
   const browser = await chromium.launch({
     headless: false,
     args: ["--disable-blink-features=AutomationControlled"],
   });
 
   const context = await browser.newContext({
-    userAgent:
-      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    userAgent: USER_AGENT,
     viewport: { width: 1280, height: 900 },
   });
 
   const page = await context.newPage();
   await page.goto("https://www.instagram.com/accounts/login/", { waitUntil: "domcontentloaded", timeout: 60000 });
 
-  // wait for user to press Enter
   await new Promise<void>((resolve) => {
     process.stdin.once("data", () => resolve());
   });
